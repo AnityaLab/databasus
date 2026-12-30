@@ -517,3 +517,207 @@ func TestGCSSigning(t *testing.T) {
 
 	require.Equal(t, archive.Bytes(), target.readWholeFile(t, "archive"))
 }
+
+// Issue #1030: Cloudflare R2 jurisdiction endpoints must match alongside the global endpoint
+// while rejecting arbitrary subdomains, non-443 ports, paths, query strings, userinfo and lookalikes.
+func TestIsR2Endpoint(t *testing.T) {
+	t.Parallel()
+
+	const (
+		accountID      = "0123456789abcdef0123456789abcdef"
+		upperAccountID = "0123456789ABCDEF0123456789ABCDEF"
+	)
+
+	for _, scenario := range []struct {
+		name      string
+		endpoint  string
+		isMatched bool
+	}{
+		{
+			name:      "matches the global endpoint",
+			endpoint:  "https://" + accountID + ".r2.cloudflarestorage.com",
+			isMatched: true,
+		},
+		{
+			name:      "matches the global endpoint with port 443 and trailing slash",
+			endpoint:  "https://" + accountID + ".r2.cloudflarestorage.com:443/",
+			isMatched: true,
+		},
+		{
+			name:      "matches the EU jurisdiction endpoint",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com",
+			isMatched: true,
+		},
+		{
+			name:      "matches the EU jurisdiction endpoint with port 443",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com:443",
+			isMatched: true,
+		},
+		{
+			name:      "matches the EU jurisdiction endpoint with trailing slash",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com/",
+			isMatched: true,
+		},
+		{
+			name:      "matches the FedRAMP jurisdiction endpoint",
+			endpoint:  "https://" + accountID + ".fedramp.r2.cloudflarestorage.com",
+			isMatched: true,
+		},
+		{
+			name:      "matches the FedRAMP jurisdiction endpoint with port 443 and trailing slash",
+			endpoint:  "https://" + accountID + ".fedramp.r2.cloudflarestorage.com:443/",
+			isMatched: true,
+		},
+		{
+			name:      "matches the US jurisdiction endpoint",
+			endpoint:  "https://" + accountID + ".us.r2.cloudflarestorage.com",
+			isMatched: true,
+		},
+		{
+			name:      "matches an endpoint with uppercase account hex",
+			endpoint:  "https://" + upperAccountID + ".eu.r2.cloudflarestorage.com",
+			isMatched: true,
+		},
+		{
+			name:      "matches an endpoint with uppercase scheme and host",
+			endpoint:  "HTTPS://" + upperAccountID + ".EU.R2.CLOUDFLARESTORAGE.COM:443/",
+			isMatched: true,
+		},
+		{
+			name:      "matches a FedRAMP endpoint with mixed host casing",
+			endpoint:  "https://" + accountID + ".FedRAMP.r2.cloudflarestorage.com",
+			isMatched: true,
+		},
+		{
+			name:      "rejects an arbitrary jurisdiction subdomain",
+			endpoint:  "https://" + accountID + ".evil.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects stacked jurisdiction subdomains",
+			endpoint:  "https://" + accountID + ".eu.fedramp.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects an extra leading subdomain before the account ID",
+			endpoint:  "https://bucket." + accountID + ".eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects an endpoint without an account ID",
+			endpoint:  "https://eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a short account ID",
+			endpoint:  "https://0123456789abcdef0123456789abcde.eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a long account ID",
+			endpoint:  "https://" + accountID + "0.eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a non-hex account ID",
+			endpoint:  "https://0123456789abcdef0123456789abcdeg.eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects an empty jurisdiction label",
+			endpoint:  "https://" + accountID + "..r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects an HTTP scheme",
+			endpoint:  "http://" + accountID + ".eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects an endpoint without a scheme",
+			endpoint:  accountID + ".eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a non-443 port",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com:8443",
+			isMatched: false,
+		},
+		{
+			name:      "rejects an extra path segment",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com/bucket",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a double trailing slash",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com//",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a query string",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com?foo=bar",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a bare query marker",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com?",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a fragment",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com#section",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a bare fragment marker",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com#",
+			isMatched: false,
+		},
+		{
+			name:      "rejects userinfo credentials",
+			endpoint:  "https://user:pass@" + accountID + ".eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects userinfo host spoofing",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com@evil.example",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a spoofed domain suffix",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com.evil.example",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a trailing dot on the host",
+			endpoint:  "https://" + accountID + ".eu.r2.cloudflarestorage.com.",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a lookalike domain",
+			endpoint:  "https://" + accountID + ".eu.r2-cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects a non-ASCII case-folding lookalike",
+			endpoint:  "http\u017f://" + accountID + ".eu.r2.cloudflarestorage.com",
+			isMatched: false,
+		},
+		{
+			name:      "rejects surrounding whitespace",
+			endpoint:  " https://" + accountID + ".eu.r2.cloudflarestorage.com ",
+			isMatched: false,
+		},
+		{
+			name:      "rejects an empty endpoint",
+			endpoint:  "",
+			isMatched: false,
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, scenario.isMatched, IsR2Endpoint(scenario.endpoint))
+		})
+	}
+}

@@ -795,3 +795,157 @@ func newVerifiedTestBucket(t *testing.T, bucket *providertest.S3Bucket) *testBuc
 
 	return target
 }
+
+// Issue #1030: Cloudflare R2 jurisdiction endpoints must use the R2 presigned query versioning
+// inspection path when TLS verification is enabled, and refuse it when TLS verification is skipped
+// or when an arbitrary non-jurisdiction subdomain is configured.
+func TestDeleteFileHandlesR2JurisdictionEndpoints(t *testing.T) {
+	t.Parallel()
+
+	const (
+		accountID      = "0123456789abcdef0123456789abcdef"
+		upperAccountID = "0123456789ABCDEF0123456789ABCDEF"
+	)
+
+	for _, scenario := range []struct {
+		name            string
+		endpoint        string
+		expectedHost    string
+		isSkipTLSVerify bool
+		shouldUseR2Path bool
+	}{
+		{
+			name:            "uses R2 presigned versioning inspection with an EU jurisdiction endpoint",
+			endpoint:        "https://" + accountID + ".eu.r2.cloudflarestorage.com",
+			expectedHost:    accountID + ".eu.r2.cloudflarestorage.com",
+			isSkipTLSVerify: false,
+			shouldUseR2Path: true,
+		},
+		{
+			name:            "uses R2 presigned versioning inspection with a FedRAMP jurisdiction endpoint",
+			endpoint:        "https://" + accountID + ".fedramp.r2.cloudflarestorage.com",
+			expectedHost:    accountID + ".fedramp.r2.cloudflarestorage.com",
+			isSkipTLSVerify: false,
+			shouldUseR2Path: true,
+		},
+		{
+			name:            "uses R2 presigned versioning inspection with a US jurisdiction endpoint",
+			endpoint:        "https://" + accountID + ".us.r2.cloudflarestorage.com",
+			expectedHost:    accountID + ".us.r2.cloudflarestorage.com",
+			isSkipTLSVerify: false,
+			shouldUseR2Path: true,
+		},
+		{
+			name:            "uses R2 presigned versioning inspection with a schemeless EU endpoint",
+			endpoint:        accountID + ".eu.r2.cloudflarestorage.com",
+			expectedHost:    accountID + ".eu.r2.cloudflarestorage.com",
+			isSkipTLSVerify: false,
+			shouldUseR2Path: true,
+		},
+		{
+			name:            "uses R2 presigned versioning inspection with uppercase EU host, port 443 and slash",
+			endpoint:        "HTTPS://" + upperAccountID + ".EU.R2.CLOUDFLARESTORAGE.COM:443/",
+			expectedHost:    upperAccountID + ".EU.R2.CLOUDFLARESTORAGE.COM:443",
+			isSkipTLSVerify: false,
+			shouldUseR2Path: true,
+		},
+		{
+			name:            "refuses verified R2 inspection on an EU endpoint when TLS verification is skipped",
+			endpoint:        "https://" + accountID + ".eu.r2.cloudflarestorage.com",
+			expectedHost:    accountID + ".eu.r2.cloudflarestorage.com",
+			isSkipTLSVerify: true,
+			shouldUseR2Path: false,
+		},
+		{
+			name:            "refuses verified R2 inspection on a FedRAMP endpoint when TLS verification is skipped",
+			endpoint:        "https://" + accountID + ".fedramp.r2.cloudflarestorage.com",
+			expectedHost:    accountID + ".fedramp.r2.cloudflarestorage.com",
+			isSkipTLSVerify: true,
+			shouldUseR2Path: false,
+		},
+		{
+			name:            "refuses verified R2 inspection with an arbitrary subdomain",
+			endpoint:        "https://" + accountID + ".evil.r2.cloudflarestorage.com",
+			expectedHost:    accountID + ".evil.r2.cloudflarestorage.com",
+			isSkipTLSVerify: false,
+			shouldUseR2Path: false,
+		},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
+			neighbor := providertest.S3Object{Key: "backup-neighbor"}
+			bucket := &providertest.S3Bucket{
+				Versions: []providertest.S3Object{{Key: "backup"}, neighbor},
+			}
+
+			var versioningChecks atomic.Int32
+			bucket.Respond = func(w http.ResponseWriter, r *http.Request) bool {
+				query := r.URL.Query()
+				switch {
+				case query.Has("versioning"):
+					versioningChecks.Add(1)
+					assert.Equal(t, scenario.expectedHost, r.Host)
+					assert.Equal(t, "/"+testBucketName, r.URL.Path)
+
+					if scenario.shouldUseR2Path {
+						assert.True(t, query.Has("X-Amz-Signature"))
+						assert.Equal(t, "AWS4-HMAC-SHA256", query.Get("X-Amz-Algorithm"))
+						assert.Empty(t, r.Header.Get("Authorization"))
+						assert.Equal(t, "no-cache", r.Header.Get("Cache-Control"))
+						assert.False(t, query.Has("x-id"))
+
+						body := "<Error><Code>InvalidArgument</Code>" +
+							"<Message>Unsupported query parameter X-Amz-Algorithm</Message></Error>"
+						writeXMLResponse(w, http.StatusBadRequest, body)
+						return true
+					}
+
+					assert.False(t, query.Has("X-Amz-Signature"))
+					assert.NotEmpty(t, r.Header.Get("Authorization"))
+					assert.Empty(t, r.Header.Get("Cache-Control"))
+
+					writeXMLResponse(w, http.StatusNotImplemented, "<Error><Code>NotImplemented</Code></Error>")
+					return true
+				case query.Has("versions"):
+					assert.False(t, scenario.shouldUseR2Path)
+					writeXMLResponse(w, http.StatusNotImplemented, "<Error><Code>NotImplemented</Code></Error>")
+					return true
+				case query.Has("uploads"):
+					body := "<ListMultipartUploadsResult><Prefix>backup</Prefix>" +
+						"<IsTruncated>false</IsTruncated></ListMultipartUploadsResult>"
+					writeXMLResponse(w, http.StatusOK, body)
+					return true
+				default:
+					return false
+				}
+			}
+
+			target := newVerifiedTestBucket(t, bucket)
+			target.settings.Endpoint = scenario.endpoint
+			target.settings.IsSkipTLSVerify = scenario.isSkipTLSVerify
+			target.provider.transports.skippingCheck = target.provider.transports.verifying
+
+			access := target.access("backup")
+			preflightErr := target.provider.CheckDeletion(t.Context(), access)
+			bucket.WaitForRequests()
+
+			assert.Equal(t, scenario.shouldUseR2Path, preflightErr == nil)
+			require.Positive(t, versioningChecks.Load())
+			require.Empty(t, bucket.Deleted)
+
+			deleteErr := target.provider.DeleteFile(t.Context(), access)
+			bucket.WaitForRequests()
+
+			if !scenario.shouldUseR2Path {
+				require.Error(t, deleteErr)
+				require.Empty(t, bucket.Deleted)
+				return
+			}
+
+			require.NoError(t, deleteErr)
+			require.Equal(t, []providertest.S3Object{{Key: "backup"}}, bucket.Deleted)
+			require.Equal(t, []providertest.S3Object{neighbor}, bucket.Versions)
+		})
+	}
+}

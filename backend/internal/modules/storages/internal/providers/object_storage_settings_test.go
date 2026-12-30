@@ -117,6 +117,24 @@ func TestDecideObjectStorageRun(t *testing.T) {
 				require.Equal(t, "secret", cloud.SecretKey)
 			}
 
+			if service == "R2" {
+				for _, jurisdiction := range []string{"eu", "fedramp", "us"} {
+					vars[prefix+"ENDPOINT"] = "https://0123456789abcdef0123456789abcdef." +
+						jurisdiction + ".r2.cloudflarestorage.com"
+
+					cloud, problem := decide()
+
+					require.Empty(t, problem)
+					require.NotNil(t, cloud)
+				}
+
+				vars[prefix+"ENDPOINT"] = "https://0123456789abcdef0123456789abcdef.evil.r2.cloudflarestorage.com"
+
+				requireInvalid(prefix + "ENDPOINT")
+
+				vars[prefix+"ENDPOINT"] = endpoint
+			}
+
 			domain, _, _ := strings.Cut(host, "/")
 			for _, invalid := range []string{
 				endpoint + ".org", endpoint + "/iam", endpoint + "/sts", "https://" + domain + ":444",

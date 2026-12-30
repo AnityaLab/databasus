@@ -85,7 +85,7 @@ func GetCloud(service string, getVariable func(string) string) (*Cloud, string) 
 		"AWS":      `s3\.` + cloud.Region + `\.amazonaws\.com(:443)?/?`,
 		"SUPABASE": label + `\.storage\.supabase\.co(:443)?/storage/v1/s3`,
 		"UPCLOUD":  label + `\.upcloudobjects\.com(:443)?/?`,
-		"R2":       `[a-fA-F0-9]{32}\.r2\.cloudflarestorage\.com(:443)?/?`,
+		"R2":       `[a-fA-F0-9]{32}\.(?:(?:eu|fedramp|us)\.)?r2\.cloudflarestorage\.com(:443)?/?`,
 	}
 
 	if service == "B2_RESTRICTED" {

@@ -836,7 +836,7 @@ Cleanup assumes exclusive use of each fresh test key from write through cleanup.
 
 ### Requirement: R2 cleanup verifies the destination
 
-The R2 exception SHALL require a certificate-verified HTTPS root endpoint on port 443 with exactly 32 hexadecimal digits followed by `.r2.cloudflarestorage.com`, a query-signed versioning request rejected with structured 400 InvalidArgument naming X-Amz-Algorithm, irreversible deletion, strongly consistent listings and complete object and multipart inventories. Requested protection on the original write, known history, markers or a mandatory version scan SHALL rule it out.
+The R2 exception SHALL require a certificate-verified HTTPS root endpoint on port 443 with exactly 32 hexadecimal digits followed by an optional R2 jurisdiction (`.eu`, `.fedramp` or `.us`) and `.r2.cloudflarestorage.com`, a query-signed versioning request rejected with structured 400 InvalidArgument naming X-Amz-Algorithm, irreversible deletion, strongly consistent listings and complete object and multipart inventories. Requested protection on the original write, known history, markers or a mandatory version scan SHALL rule it out.
 
 #### Scenario: An ordinary R2 backup can be removed
 
